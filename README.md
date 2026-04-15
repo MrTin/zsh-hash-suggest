@@ -2,6 +2,8 @@
 
 **`#`** on an **empty** zsh line: plain-language in, shell commands out. **Anthropic** or **OpenAI** over **curl** + **jq** — no fzf. Same itch as [Warp](https://www.warp.dev/)'s `#` flow, for a normal terminal.
 
+![Empty prompt with `#` query and numbered shell suggestions](assets/screenshot.png)
+
 ## Get it running
 
 ### 1. Load the plugin (pick one)
