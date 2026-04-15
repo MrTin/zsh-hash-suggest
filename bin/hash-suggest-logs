@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+# Tail HASH_SUGGEST_DEBUG_LOG (default: XDG state dir). Run while HASH_SUGGEST_DEBUG=1 in another shell.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/hash-suggest-cli-common.sh
+. "$SCRIPT_DIR/../lib/hash-suggest-cli-common.sh"
+
+LOG="${HASH_SUGGEST_DEBUG_LOG:-$(hsk_state_dir)/debug.log}"
+mkdir -p "$(dirname "$LOG")"
+[[ -e "$LOG" ]] || : >"$LOG"
+echo "Tailing: $LOG"
+echo "Use # in a shell with HASH_SUGGEST_DEBUG=1 to append lines here."
+exec tail -f "$LOG"

@@ -1,0 +1,19 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Editors / IDEs
+*.sw[mnop]
+*~
+.idea/
+.vscode/
+*.sublime-*
+
+# Shell / tooling
+*.zwc
+
+# Local env or secrets (never commit keys)
+.env
+.env.*
+!.env.example

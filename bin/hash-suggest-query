@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+# LLM gateway: argv[1] = natural-language query; stdout = one shell command per line.
+# Env: HASH_SUGGEST_PROVIDER, HASH_SUGGEST_MODEL, HASH_SUGGEST_API_KEY, HASH_SUGGEST_TOTAL, HASH_SUGGEST_DEBUG.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/hash-suggest-cli-common.sh
+. "$SCRIPT_DIR/../lib/hash-suggest-cli-common.sh"
+
+QUERY="${1:-}"
+DEBUG="${HASH_SUGGEST_DEBUG:-}"
+PROVIDER="${HASH_SUGGEST_PROVIDER:-anthropic}"
+MODEL_RAW="${HASH_SUGGEST_MODEL:-}"
+API_KEY="${HASH_SUGGEST_API_KEY:-}"
+
+zhs_system_prompt() {
+  local n="$1" os
+  os=$(uname -s)
+  # Short but explicit: OpenAI json_object needs a JSON object root and the word "JSON" in the prompt.
+  printf '%s' "Shell assistant (${os}). Reply with one JSON object only — no markdown, no code fences, no text before or after.
+Format: object with single key s whose value is a JSON array of exactly ${n} strings. Each string is one runnable shell command (no bullets or numbering inside strings).
+If several real approaches fit, commands must differ meaningfully; if one approach is best, still fill ${n} slots with useful variants (safer vs direct, dry-run vs apply, relative vs explicit paths, related follow-ups).
+User-supplied literals: short tokens (msg, path, topic), not instructional filler.
+Only the key s; no other keys; no commentary."
+}
+
+zhs_http_post() {
+  local url="$1"
+  shift
+  local bodyf http
+  if [[ -n "$DEBUG" ]]; then
+    bodyf=$(mktemp "${TMPDIR:-/tmp}/hash-suggest-query.body.XXXXXX")
+    http=$(
+      curl -sS -w '%{http_code}' -o "$bodyf" "$url" "$@"
+    ) || {
+      echo "[hash-suggest-query] curl failed (network?)" >&2
+      exit 1
+    }
+    RESPONSE=$(<"$bodyf")
+    rm -f "$bodyf"
+    echo "[hash-suggest-query] provider=$PROVIDER model=$MODEL HTTP status: ${http}" >&2
+    echo "[hash-suggest-query] response body (first ~4000 chars):" >&2
+    head -c 4000 <<<"$RESPONSE" | tr '\r' ' ' >&2
+    echo "" >&2
+    [[ "$http" == 200 ]] || {
+      echo "[hash-suggest-query] non-200 response; fix HASH_SUGGEST_API_KEY / HASH_SUGGEST_MODEL or inspect body above" >&2
+      exit 1
+    }
+  else
+    RESPONSE=$(curl -sf "$url" "$@") || {
+      echo "Error: API request failed" >&2
+      exit 1
+    }
+  fi
+}
+
+zhs_extract_assistant_text() {
+  case "$PROVIDER" in
+    anthropic)
+      TEXT=$(echo "$RESPONSE" | jq -r '.content[0].text // empty' 2>/dev/null) || {
+        echo "[hash-suggest-query] jq could not read .content[0].text; use HASH_SUGGEST_DEBUG=1" >&2
+        exit 1
+      }
+      ;;
+    openai)
+      TEXT=$(echo "$RESPONSE" | jq -r '.choices[0].message.content // empty' 2>/dev/null) || {
+        echo "[hash-suggest-query] jq could not read .choices[0].message.content; use HASH_SUGGEST_DEBUG=1" >&2
+        exit 1
+      }
+      ;;
+  esac
+}
+
+zhs_strip_fences() {
+  TEXT=$(printf '%s' "$TEXT" | jq -Rs '
+    gsub("^\\s*```json\\s*"; "")
+    | gsub("^\\s*```\\s*"; "")
+    | gsub("\\s*```\\s*$"; "")
+    | gsub("^\\s+"; "")
+    | gsub("\\s+$"; "")
+  ' -r)
+}
+
+zhs_emit_commands() {
+  local want="$1"
+  if [[ -n "$DEBUG" ]]; then
+    echo "[hash-suggest-query] total=${want} model text after fence-strip (first ~800 chars):" >&2
+    head -c 800 <<<"$TEXT" >&2
+    echo "" >&2
+  fi
+  # Prefer {\"s\":[...]} (OpenAI json_object + short key); accept legacy root JSON array.
+  if ! printf '%s\n' "$TEXT" | jq -e --argjson want "$want" '
+    (if type == "object" and (.s | type) == "array" then .s elif type == "array" then . else null end) as $a
+    | $a != null and ($a | type == "array") and ($a | length) == $want
+  ' >/dev/null 2>&1; then
+    echo "[hash-suggest-query] model must return {\"s\":[\"...\"]} with exactly ${want} strings (or a JSON array of that length); HASH_SUGGEST_TOTAL default 5, allowed 1-10" >&2
+    echo "[hash-suggest-query] parsed text (first ~1200 chars):" >&2
+    head -c 1200 <<<"$TEXT" >&2
+    echo "" >&2
+    exit 1
+  fi
+  printf '%s\n' "$TEXT" | jq -r --argjson want "$want" '
+    (if type == "object" and (.s | type) == "array" then .s elif type == "array" then . else empty end) as $a
+    | if ($a | length) != $want then empty else $a[] end
+  '
+}
+
+# --- main ---
+
+if [[ -z "$QUERY" ]]; then
+  echo "Usage: hash-suggest-query <natural language query>" >&2
+  exit 1
+fi
+
+case "$PROVIDER" in
+  anthropic | openai) ;;
+  *)
+    echo "Error: unsupported HASH_SUGGEST_PROVIDER '$PROVIDER' (use anthropic or openai)" >&2
+    exit 1
+    ;;
+esac
+
+if [[ -z "$API_KEY" ]]; then
+  echo "Error: set HASH_SUGGEST_API_KEY" >&2
+  exit 1
+fi
+
+MODEL=$(hsk_effective_model "$PROVIDER" "$MODEL_RAW")
+TOTAL=$(hsk_total)
+SYSTEM=$(zhs_system_prompt "$TOTAL")
+RESPONSE=""
+TEXT=""
+
+case "$PROVIDER" in
+  anthropic)
+    JSON_BODY=$(
+      jq -nc \
+        --arg model "$MODEL" \
+        --arg system "$SYSTEM" \
+        --arg query "$QUERY" \
+        '{model: $model, max_tokens: 512, temperature: 0, system: $system, messages: [{role: "user", content: $query}]}'
+    )
+    zhs_http_post https://api.anthropic.com/v1/messages \
+      -H "x-api-key: $API_KEY" \
+      -H "anthropic-version: 2023-06-01" \
+      -H "content-type: application/json" \
+      -d "$JSON_BODY"
+    ;;
+  openai)
+    JSON_BODY=$(
+      jq -nc \
+        --arg model "$MODEL" \
+        --arg system "$SYSTEM" \
+        --arg query "$QUERY" \
+        '{model: $model, max_tokens: 512, temperature: 0, response_format: {type: "json_object"}, messages: [{role: "system", content: $system}, {role: "user", content: $query}]}'
+    )
+    zhs_http_post https://api.openai.com/v1/chat/completions \
+      -H "authorization: Bearer $API_KEY" \
+      -H "content-type: application/json" \
+      -d "$JSON_BODY"
+    ;;
+esac
+
+zhs_extract_assistant_text
+zhs_strip_fences
+zhs_emit_commands "$TOTAL"

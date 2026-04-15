@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/hash-suggest-cli-common.sh
+. "$SCRIPT_DIR/../lib/hash-suggest-cli-common.sh"
+
+PLUGIN_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+QUERY_BIN="$SCRIPT_DIR/hash-suggest-query"
+STATE_DIR=$(hsk_state_dir)
+SETUP_STAMP="$STATE_DIR/setup-ok"
+
+PROVIDER="${HASH_SUGGEST_PROVIDER:-anthropic}"
+MODEL_RAW="${HASH_SUGGEST_MODEL:-}"
+API_KEY="${HASH_SUGGEST_API_KEY:-}"
+MODEL=$(hsk_effective_model "$PROVIDER" "$MODEL_RAW")
+TOTAL=$(hsk_total)
+
+echo "zsh-hash-suggest / hash-suggest-doctor"
+echo ""
+echo "Repository layout"
+echo "  plugin:     $PLUGIN_ROOT/zsh-hash-suggest.plugin.zsh"
+echo "  lib/:        $PLUGIN_ROOT/lib/"
+echo ""
+echo "Paths"
+echo "  hash-suggest-query: $QUERY_BIN"
+if [[ -x "$QUERY_BIN" ]]; then
+  echo "  query x:            yes"
+else
+  echo "  query x:            no (run: chmod +x \"$QUERY_BIN\")"
+fi
+echo "  setup stamp:        $SETUP_STAMP"
+if [[ -f "$SETUP_STAMP" ]]; then
+  echo "  stamp:              present"
+else
+  echo "  stamp:              absent (run hash-suggest-install after deps are installed)"
+fi
+echo ""
+echo "Debug"
+echo "  HASH_SUGGEST_DEBUG:              ${HASH_SUGGEST_DEBUG:-(off)}"
+echo "  HASH_SUGGEST_DEBUG_TRACE:        ${HASH_SUGGEST_DEBUG_TRACE:-(off)}"
+echo "  HASH_SUGGEST_DEBUG_LOG:          ${HASH_SUGGEST_DEBUG_LOG:-$STATE_DIR/debug.log}"
+echo "  HASH_SUGGEST_DEBUG_LOG_MAX_BYTES: ${HASH_SUGGEST_DEBUG_LOG_MAX_BYTES:-1048576} (0 = disable trim)"
+echo "  HASH_SUGGEST_DEBUG_LOG_KEEP_LINES: ${HASH_SUGGEST_DEBUG_LOG_KEEP_LINES:-400}"
+echo "  tail log:                        hash-suggest-logs"
+echo ""
+echo "Configuration (HASH_SUGGEST_*)"
+echo "  HASH_SUGGEST_PROVIDER: ${HASH_SUGGEST_PROVIDER:-anthropic} (effective: $PROVIDER)"
+echo "  HASH_SUGGEST_MODEL:    ${HASH_SUGGEST_MODEL:-<default per provider>}"
+echo "  effective model:       $MODEL"
+echo "  HASH_SUGGEST_TOTAL:      ${HASH_SUGGEST_TOTAL:-5} (effective: $TOTAL; allowed 1-10, else adjusted to 1 or 10)"
+echo "  HASH_SUGGEST_API_KEY:  $(mask_key "$API_KEY")"
+echo ""
+echo "Dependencies"
+dep_line jq
+dep_line curl
+
+status=0
+if [[ "$PROVIDER" != anthropic && "$PROVIDER" != openai ]]; then
+  echo ""
+  echo "Issue: HASH_SUGGEST_PROVIDER must be anthropic or openai (got '$PROVIDER')."
+  status=1
+fi
+if [[ -z "$API_KEY" ]]; then
+  echo ""
+  echo "Issue: set HASH_SUGGEST_API_KEY."
+  status=1
+fi
+missing_deps=()
+for dep in jq curl; do
+  if ! command -v "$dep" >/dev/null 2>&1; then
+    missing_deps+=("$dep")
+  fi
+done
+if ((${#missing_deps[@]} > 0)); then
+  echo ""
+  echo "Issue: missing: ${missing_deps[*]}. Run: hash-suggest-install"
+  status=1
+fi
+if [[ ! -x "$QUERY_BIN" ]]; then
+  echo ""
+  echo "Issue: hash-suggest-query is not executable."
+  status=1
+fi
+
+if [[ "$status" -eq 0 ]]; then
+  echo ""
+  echo "Ready to use the # widget."
+else
+  print_env_cheat_sheet
+fi
+
+exit "$status"
